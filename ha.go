@@ -61,7 +61,8 @@ func isHAGroupsMigrated(err error) bool {
 // against the cluster's nodes by the same rules as Cluster.Get (see
 // resolveNodeName): matching is case-insensitive, an exact-case match wins,
 // and a node name that matches several cluster nodes is ErrAmbiguousNode.
-// A node that isn't in the cluster belongs to no group: ErrHAGroupNotFound.
+// A node missing from the node listing, which may be stale, is still looked
+// up in the HA groups or rules, by case-insensitive name comparison.
 //
 // +proxmox:rbac:feature=hagroup
 func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, error) {
@@ -75,12 +76,22 @@ func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, e
 		return nil, err
 	}
 
-	node, err = resolveNodeName(node, clusterNodes)
-	if err != nil {
-		if errors.Is(err, ErrResourceNotFound) {
-			return nil, ErrHAGroupNotFound
-		}
+	if node == "" {
+		return nil, ErrHAGroupNotFound
+	}
 
+	resolved, err := resolveNodeName(node, clusterNodes)
+
+	switch {
+	case err == nil:
+		node = resolved
+	case errors.Is(err, ErrResourceNotFound):
+		// The node listing may be stale (it is served from cache, even past
+		// a failed refresh), so a node missing from it is not proof the node
+		// is in no group: ask the HA API anyway, comparing names
+		// case-insensitively without the listing.
+		clusterNodes = nil
+	default:
 		return nil, err
 	}
 
@@ -134,10 +145,24 @@ func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, e
 // Group.Nodes and Rule.Nodes. Each listed name is resolved against
 // clusterNodes with resolveNodeName, so it refers to the same node it would
 // for Cluster.Get; a name that resolves to no node, or ambiguously, matches
-// nothing.
+// nothing. With a nil clusterNodes (no usable node listing), listed names
+// are compared with node case-insensitively instead. An empty node never
+// matches.
 func nodeInNodesList(node, nodes string, clusterNodes []string) bool {
+	if node == "" {
+		return false
+	}
+
 	for n := range strings.SplitSeq(nodes, ",") {
 		name, _, _ := strings.Cut(n, ":")
+
+		if clusterNodes == nil {
+			if strings.EqualFold(name, node) {
+				return true
+			}
+
+			continue
+		}
 
 		if resolved, err := resolveNodeName(name, clusterNodes); err == nil && resolved == node {
 			return true

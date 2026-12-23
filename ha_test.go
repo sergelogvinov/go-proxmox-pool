@@ -82,6 +82,13 @@ func TestNodeInNodesList(t *testing.T) {
 	assert.False(t, nodeInNodesList("NODE1", "node1", cluster))
 	assert.False(t, nodeInNodesList("node1", "Node1:1", cluster))
 	assert.False(t, nodeInNodesList("NODE1", "Node1:1", cluster))
+
+	// Without a node list to resolve against, names compare
+	// case-insensitively, and an empty name matches nothing.
+	assert.True(t, nodeInNodesList("pve-new", "pve1:1,PVE-NEW:2", nil))
+	assert.False(t, nodeInNodesList("pve9", "pve1:1,PVE-NEW:2", nil))
+	assert.False(t, nodeInNodesList("", "", nil))
+	assert.False(t, nodeInNodesList("", "pve1,", nil))
 }
 
 func TestResolveNodeName(t *testing.T) {

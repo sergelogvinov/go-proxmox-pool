@@ -431,6 +431,44 @@ func TestClusterGetNodeHAGroupsResolvesLikeGet(t *testing.T) {
 	assert.ErrorIs(t, err, pxpool.ErrAmbiguousNode)
 }
 
+// TestClusterGetNodeHAGroupsNodeMissingFromNodeList covers a node the
+// (possibly stale) node listing doesn't know yet, e.g. a host added since
+// the last successful refresh: HA membership must still be read from the
+// HA API, matching names case-insensitively, not reported as absent.
+func TestClusterGetNodeHAGroupsNodeMissingFromNodeList(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"),
+		fakeapi.WithHAGroup("group-a", "pve1:1,PVE-NEW:2"),
+		fakeapi.WithHAGroup("group-b", "pve1"))
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	groups, err := c.GetNodeHAGroups(t.Context(), "pve-new")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"group-a"}, groups)
+
+	_, err = c.GetNodeHAGroups(t.Context(), "pve9")
+	assert.Equal(t, pxpool.ErrHAGroupNotFound, err)
+
+	_, err = c.GetNodeHAGroups(t.Context(), "")
+	assert.Equal(t, pxpool.ErrHAGroupNotFound, err)
+}
+
+func TestClusterGetNodeHAGroupsRulesNodeMissingFromNodeList(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"),
+		fakeapi.WithHAGroupsMigrated(),
+		fakeapi.WithHARule("rule-a", ha.RuleTypeNodeAffinity, []string{"vm:100"},
+			fakeapi.WithHARuleNodes("PVE-NEW:1")),
+	)
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	groups, err := c.GetNodeHAGroups(t.Context(), "pve-new")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"rule-a"}, groups)
+}
+
 // Cluster.Check's success path (px.Version + a resources list against a
 // reachable cluster) isn't covered here: fakeapi does not implement
 // GET /version yet. Its failure path (an unreachable/misconfigured
