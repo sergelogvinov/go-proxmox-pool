@@ -57,6 +57,10 @@ func isHAGroupsMigrated(err error) bool {
 // equivalent of groups (Rule.Rule/Rule.Nodes standing in for
 // Group.Group/Group.Nodes).
 //
+// The migration is one-way, so once a cluster has answered with that 500
+// the pool remembers it and later calls for that cluster go straight to
+// the HA rules, without first asking for HA groups again.
+//
 // node, and every name in a group's or rule's node list, is resolved
 // against the cluster's nodes by the same rules as Cluster.Get (see
 // resolveNodeName): matching is case-insensitive, an exact-case match wins,
@@ -95,41 +99,64 @@ func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, e
 		return nil, err
 	}
 
-	groups := []string{}
+	if _, migrated := c.pool.haGroupsMigrated.Load(c.name); migrated {
+		return nodeHARules(ctx, px, node, clusterNodes)
+	}
 
 	haGroups, err := px.Cluster().HA().Groups().List(ctx)
 	switch {
 	case err == nil:
-		for _, g := range haGroups {
-			if g.Type != "group" {
-				continue
-			}
-
-			if nodeInNodesList(node, g.Nodes, clusterNodes) {
-				groups = append(groups, g.Group)
-			}
-		}
-
 	case isHAGroupsMigrated(err):
-		haRules, rulesErr := px.Cluster().HA().Rules().List(ctx, ha.RuleTypeNodeAffinity, "")
-		if rulesErr != nil {
-			return nil, fmt.Errorf("error get ha-rules %w", rulesErr)
-		}
+		c.pool.haGroupsMigrated.Store(c.name, struct{}{})
 
-		for _, r := range haRules {
-			if r.Type != string(ha.RuleTypeNodeAffinity) {
-				continue
-			}
-
-			if nodeInNodesList(node, r.Nodes, clusterNodes) {
-				groups = append(groups, r.Rule)
-			}
-		}
-
+		return nodeHARules(ctx, px, node, clusterNodes)
 	default:
 		return nil, fmt.Errorf("error get ha-groups %w", err)
 	}
 
+	groups := []string{}
+
+	for _, g := range haGroups {
+		if g.Type != "group" {
+			continue
+		}
+
+		if nodeInNodesList(node, g.Nodes, clusterNodes) {
+			groups = append(groups, g.Group)
+		}
+	}
+
+	return sortedHAGroups(groups)
+}
+
+// nodeHARules returns the sorted names of the "node-affinity" HA rules
+// that node belongs to, or ErrHAGroupNotFound if it belongs to none. It is
+// GetNodeHAGroups' lookup for clusters whose HA groups have been migrated
+// to HA rules.
+func nodeHARules(ctx context.Context, px *proxmoxrest.Client, node string, clusterNodes []string) ([]string, error) {
+	haRules, err := px.Cluster().HA().Rules().List(ctx, ha.RuleTypeNodeAffinity, "")
+	if err != nil {
+		return nil, fmt.Errorf("error get ha-rules %w", err)
+	}
+
+	groups := []string{}
+
+	for _, r := range haRules {
+		if r.Type != string(ha.RuleTypeNodeAffinity) {
+			continue
+		}
+
+		if nodeInNodesList(node, r.Nodes, clusterNodes) {
+			groups = append(groups, r.Rule)
+		}
+	}
+
+	return sortedHAGroups(groups)
+}
+
+// sortedHAGroups sorts groups in place and returns it, or
+// ErrHAGroupNotFound if it is empty.
+func sortedHAGroups(groups []string) ([]string, error) {
 	if len(groups) == 0 {
 		return nil, ErrHAGroupNotFound
 	}

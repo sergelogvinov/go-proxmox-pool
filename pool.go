@@ -62,6 +62,10 @@ type ProxmoxPool struct {
 	cache       *resourceCache
 	uuidIndex   sync.Map // string (uuid) -> uuidIndexEntry
 	nextIDCache sync.Map // nextIDKey -> time.Time (expiry), see vms.go
+
+	// haGroupsMigrated records the clusters whose HA groups have been
+	// migrated to HA rules: cluster name -> struct{}, see ha.go.
+	haGroupsMigrated sync.Map
 }
 
 // NewProxmoxPool creates a new Proxmox cluster client pool.
@@ -172,6 +176,10 @@ func (p *ProxmoxPool) Get(cluster string) (*proxmoxrest.Client, error) {
 // already built from static config.
 func (p *ProxmoxPool) Set(cluster string, client *proxmoxrest.Client) {
 	p.clients[cluster] = client
+
+	// The new client may point at a different Proxmox cluster, so forget
+	// what was learned about the old one.
+	p.haGroupsMigrated.Delete(cluster)
 }
 
 // Cluster returns a handle scoped to the named cluster. It never itself

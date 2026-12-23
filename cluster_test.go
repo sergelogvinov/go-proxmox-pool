@@ -386,6 +386,63 @@ func TestClusterGetNodeHAGroupsFallsBackToRulesWhenMigrated(t *testing.T) {
 	assert.Equal(t, pxpool.ErrHAGroupNotFound, err)
 }
 
+// TestClusterGetNodeHAGroupsRemembersMigration covers clusters whose HA
+// groups have been migrated to rules: after the first lookup sees the
+// "migrated" 500, later lookups must go straight to the HA rules. The
+// groups route is made to fail with an unrelated error after the first
+// lookup, so a second groups request would surface as an error.
+func TestClusterGetNodeHAGroupsRemembersMigration(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1", "pve2"),
+		fakeapi.WithHAGroupsMigrated(),
+		fakeapi.WithHARule("rule-a", ha.RuleTypeNodeAffinity, []string{"vm:100"},
+			fakeapi.WithHARuleNodes("pve1:1")),
+	)
+
+	pool := newFakePool(t, cl)
+
+	groups, err := pool.Cluster("cluster-1").GetNodeHAGroups(t.Context(), "pve1")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"rule-a"}, groups)
+
+	cl.FailRequests("GET /cluster/ha/groups")
+
+	groups, err = pool.Cluster("cluster-1").GetNodeHAGroups(t.Context(), "pve1")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"rule-a"}, groups)
+
+	_, err = pool.Cluster("cluster-1").GetNodeHAGroups(t.Context(), "pve2")
+	assert.Equal(t, pxpool.ErrHAGroupNotFound, err)
+
+	// Set may point the cluster at a different Proxmox cluster, so it
+	// forgets the migration and asks for HA groups again.
+	pool.Set("cluster-1", cl.Client(t))
+
+	_, err = pool.Cluster("cluster-1").GetNodeHAGroups(t.Context(), "pve1")
+	assert.ErrorContains(t, err, "error get ha-groups")
+}
+
+// TestClusterGetNodeHAGroupsDoesNotRememberOtherErrors pins that only the
+// "migrated" 500 switches a cluster to HA rules: any other groups error is
+// returned, and the next lookup asks for HA groups again.
+func TestClusterGetNodeHAGroupsDoesNotRememberOtherErrors(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"),
+		fakeapi.WithHAGroup("group-a", "pve1:1"))
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	cl.FailRequests("GET /cluster/ha/groups")
+
+	_, err := c.GetNodeHAGroups(t.Context(), "pve1")
+	assert.ErrorContains(t, err, "error get ha-groups")
+
+	cl.ClearFaults()
+
+	groups, err := c.GetNodeHAGroups(t.Context(), "pve1")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"group-a"}, groups)
+}
+
 func TestClusterGetNodeHAGroupsRulesFallbackIsCaseInsensitive(t *testing.T) {
 	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("SW-HCA-01", "pve2"),
 		fakeapi.WithHAGroupsMigrated(),
