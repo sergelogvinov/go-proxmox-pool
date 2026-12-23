@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/sergelogvinov/go-proxmox-pool/compare/v0.3.0...v0.4.0) (2026-12-23)
+
+
+### Features
+
+* resolve node names case-insensitively ([ae00aed](https://github.com/sergelogvinov/go-proxmox-pool/commit/ae00aedf742cb96241cba9f8a70f4ec36a532476))
+
+
+### Bug Fixes
+
+* don't treat a node missing from the node list as in no HA group ([444aeee](https://github.com/sergelogvinov/go-proxmox-pool/commit/444aeee1208dff42a398ccba33114408bce57ddd))
+* remember that a cluster's HA groups were migrated to rules ([8f194eb](https://github.com/sergelogvinov/go-proxmox-pool/commit/8f194eb5d419444ee1c38dc0b75704ba55c0e462))
+
 ## [0.3.0](https://github.com/sergelogvinov/go-proxmox-pool/compare/v0.2.0...v0.3.0) (2026-10-28)
 
 
