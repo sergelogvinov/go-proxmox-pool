@@ -172,10 +172,19 @@ func (c *Cluster) Get(ctx context.Context, kind ResourceKind, id string) (*pxclu
 
 `id` is whichever scalar identifier that kind's entries are addressed
 by: a VMID (parsed from the string) for `ResourceKindVM`/
-`ResourceKindLXC`, a storage ID for `ResourceKindStorage`. `ResourceKindNode`
-has no scalar identifier `Get` understands, and a VM/LXC `id` that doesn't
-parse as an integer is likewise a documented no-op — both return
-`ErrResourceNotFound`, the sentinel for "no resource matched, any kind"
+`ResourceKindLXC`, a storage ID for `ResourceKindStorage`, a node name for
+`ResourceKindNode`. Node names are matched case-insensitively (DNS hostnames,
+RFC 4343) because Proxmox compares `/nodes/<node>` API paths case-sensitively:
+callers holding a name from elsewhere (e.g. a Kubernetes label) should use
+the returned `Resource.Node`, PVE's own spelling, to build paths. Unlike
+the other kinds, a node `Get` doesn't narrow `List` to one entry and take
+`[0]`: it lists every node and hands the name to `resolveNodeName`, where
+an exact-case match wins and, with none, several case-insensitive matches
+return `ErrAmbiguousNode` rather than a guess (PVE allows node names that
+differ only in case). `resolveNodeName` is the package's single rule for
+which node a name means; `GetNodeHAGroups` uses it too (§5). A VM/LXC `id` that doesn't parse as an integer,
+like any other miss, returns `ErrResourceNotFound`, the sentinel for "no
+resource matched, any kind"
 (distinct from `ErrInstanceNotFound`, used by domain methods that are
 unambiguously about one VM/LXC guest — see §6).
 
@@ -313,9 +322,9 @@ copy of the scan/filter loop:
 |---|:-:|---|
 | `Cluster.Check(ctx)` | — | `Version()` plus a resources list, as a liveness/permissions probe |
 | `Cluster.List(ctx, kind, opts...)` | any | the cache-aware primitive everything else calls |
-| `Cluster.Get(ctx, kind, id)` | VM, LXC, Storage | `List` narrowed to one `id`, `[0]` or `ErrResourceNotFound` |
+| `Cluster.Get(ctx, kind, id)` | VM, LXC, Storage, Node | VM/LXC/Storage: `List` narrowed to one `id`, `[0]` or `ErrResourceNotFound`. Node: the node listing resolved by `resolveNodeName` (exact case wins, else a unique case-insensitive match, else `ErrAmbiguousNode`) |
 | `Cluster.GetVMConfig(ctx, vmID)` | VM | `Config`/`Status`; `ErrNodeInaccessible` when the VM's node is unreachable; opportunistically warms the UUID index |
-| `Cluster.GetNodeHAGroups(ctx, node)` | — | calls the HA group API directly — HA groups aren't a `cluster.Resources()` shape, so the resource cache doesn't apply |
+| `Cluster.GetNodeHAGroups(ctx, node)` | Node | calls the HA group API directly — HA groups aren't a `cluster.Resources()` shape, so the resource cache doesn't apply to them. `node` and every name in a group's/rule's node list are resolved against the (cached) node listing with `resolveNodeName`, so names match case-insensitively exactly as in `Get`; `ErrAmbiguousNode` if `node` is ambiguous, `ErrHAGroupNotFound` if it isn't a cluster node |
 | `Cluster.GetNextID(ctx, hint)` | — | linear scan on Proxmox's "already in use" response |
 | `Cluster.DeleteVM(ctx, vm)` | VM | stops (if running) then deletes |
 
@@ -330,21 +339,29 @@ needs to distinguish "this cluster is fine but the VM wasn't found" from
 
 ```go
 var (
-	ErrClustersNotFound = errors.New("clusters not found")
-	ErrClusterNotFound  = errors.New("cluster not found")
-	ErrHAGroupNotFound  = errors.New("ha-group not found")
-	ErrInstanceNotFound = errors.New("instance not found")
-	ErrNodeInaccessible = errors.New("node is inaccessible")
-	ErrResourceNotFound = errors.New("resource not found")
-	ErrZoneNotFound     = errors.New("zone not found")
+	ErrClustersNotFound  = errors.New("clusters not found")
+	ErrClusterNotFound   = errors.New("cluster not found")
+	ErrInvalidClusterURL = errors.New("invalid cluster URL")
+	ErrHAGroupNotFound   = errors.New("ha-group not found")
+	ErrInstanceNotFound  = errors.New("instance not found")
+	ErrNodeInaccessible  = errors.New("node is inaccessible")
+	ErrResourceNotFound  = errors.New("resource not found")
+	ErrAmbiguousNode     = errors.New("ambiguous node name")
+	ErrZoneNotFound      = errors.New("zone not found")
 )
 ```
 
 `ErrResourceNotFound` is `Get`'s sentinel: since `Get` spans every
-`ResourceKind`, a not-found storage or an unsupported-kind call returning
-an "instance not found" error would be misleading. `ErrInstanceNotFound`
+`ResourceKind`, a not-found storage or node returning an "instance not
+found" error would be misleading. `ErrInstanceNotFound`
 is kept for domain methods that are unambiguously about one VM/LXC guest
 (`GetVMConfig`) and don't go through `Get`'s string-typed `id`.
+`ErrAmbiguousNode` is returned when a node name has no exact-case match
+but matches several cluster nodes case-insensitively (`Get` with
+`ResourceKindNode`, `GetNodeHAGroups`). Like `ErrInvalidClusterURL`, it is
+returned wrapped (`fmt.Errorf("%w: %q matches %d nodes", ErrAmbiguousNode, …)`)
+so the message names the offending input: test for these two with
+`errors.Is`. The `…NotFound` sentinels are returned bare.
 `ErrZoneNotFound` is currently unused by any exported method — carried as
 a reserved sentinel, not removed, since dropping an exported error is
 itself a breaking change.

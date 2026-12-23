@@ -57,10 +57,30 @@ func isHAGroupsMigrated(err error) bool {
 // equivalent of groups (Rule.Rule/Rule.Nodes standing in for
 // Group.Group/Group.Nodes).
 //
+// node, and every name in a group's or rule's node list, is resolved
+// against the cluster's nodes by the same rules as Cluster.Get (see
+// resolveNodeName): matching is case-insensitive, an exact-case match wins,
+// and a node name that matches several cluster nodes is ErrAmbiguousNode.
+// A node that isn't in the cluster belongs to no group: ErrHAGroupNotFound.
+//
 // +proxmox:rbac:feature=hagroup
 func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, error) {
 	px, err := c.client()
 	if err != nil {
+		return nil, err
+	}
+
+	clusterNodes, err := c.nodeNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	node, err = resolveNodeName(node, clusterNodes)
+	if err != nil {
+		if errors.Is(err, ErrResourceNotFound) {
+			return nil, ErrHAGroupNotFound
+		}
+
 		return nil, err
 	}
 
@@ -74,7 +94,7 @@ func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, e
 				continue
 			}
 
-			if nodeInNodesList(node, g.Nodes) {
+			if nodeInNodesList(node, g.Nodes, clusterNodes) {
 				groups = append(groups, g.Group)
 			}
 		}
@@ -90,7 +110,7 @@ func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, e
 				continue
 			}
 
-			if nodeInNodesList(node, r.Nodes) {
+			if nodeInNodesList(node, r.Nodes, clusterNodes) {
 				groups = append(groups, r.Rule)
 			}
 		}
@@ -108,12 +128,18 @@ func (c *Cluster) GetNodeHAGroups(ctx context.Context, node string) ([]string, e
 	return groups, nil
 }
 
-// nodeInNodesList reports whether node appears in nodes, a comma-separated
-// property-string list of node names with optional ":priority" suffixes
-// (e.g. "node1:2,node2:1"), as used by both Group.Nodes and Rule.Nodes.
-func nodeInNodesList(node, nodes string) bool {
+// nodeInNodesList reports whether node, a cluster node's own name, appears
+// in nodes, a comma-separated property-string list of node names with
+// optional ":priority" suffixes (e.g. "node1:2,node2:1"), as used by both
+// Group.Nodes and Rule.Nodes. Each listed name is resolved against
+// clusterNodes with resolveNodeName, so it refers to the same node it would
+// for Cluster.Get; a name that resolves to no node, or ambiguously, matches
+// nothing.
+func nodeInNodesList(node, nodes string, clusterNodes []string) bool {
 	for n := range strings.SplitSeq(nodes, ",") {
-		if node == strings.Split(n, ":")[0] {
+		name, _, _ := strings.Cut(n, ":")
+
+		if resolved, err := resolveNodeName(name, clusterNodes); err == nil && resolved == node {
 			return true
 		}
 	}

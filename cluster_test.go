@@ -139,14 +139,52 @@ func TestClusterGetVMWithMalformedIDIsResourceNotFound(t *testing.T) {
 	assert.Equal(t, pxpool.ErrResourceNotFound, err)
 }
 
-func TestClusterGetNodeKindIsUnsupported(t *testing.T) {
+func TestClusterGetNodeByNameIsCaseInsensitive(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("SW-HCA-01", "pve2"))
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	for _, name := range []string{"SW-HCA-01", "sw-hca-01", "Sw-Hca-01"} {
+		rs, err := c.Get(t.Context(), pxpool.ResourceKindNode, name)
+		assert.Nil(t, err, name)
+		assert.Equal(t, "SW-HCA-01", rs.Node, name)
+	}
+
+	rs, err := c.Get(t.Context(), pxpool.ResourceKindNode, "PVE2")
+	assert.Nil(t, err)
+	assert.Equal(t, "pve2", rs.Node)
+}
+
+func TestClusterGetNodeByNamePrefersExactMatch(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("node1", "NODE1"))
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	rs, err := c.Get(t.Context(), pxpool.ResourceKindNode, "node1")
+	assert.Nil(t, err)
+	assert.Equal(t, "node1", rs.Node)
+
+	rs, err = c.Get(t.Context(), pxpool.ResourceKindNode, "NODE1")
+	assert.Nil(t, err)
+	assert.Equal(t, "NODE1", rs.Node)
+
+	_, err = c.Get(t.Context(), pxpool.ResourceKindNode, "Node1")
+	assert.ErrorIs(t, err, pxpool.ErrAmbiguousNode)
+}
+
+func TestClusterGetNodeByNameNotFound(t *testing.T) {
 	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"))
 
 	pool := newFakePool(t, cl)
 	c := pool.Cluster("cluster-1")
 
-	_, err := c.Get(t.Context(), pxpool.ResourceKindNode, "pve1")
-	assert.Equal(t, pxpool.ErrResourceNotFound, err)
+	_, err := c.Get(t.Context(), pxpool.ResourceKindNode, "pve9")
+	assert.ErrorIs(t, err, pxpool.ErrResourceNotFound)
+
+	_, err = c.Get(t.Context(), pxpool.ResourceKindNode, "")
+	assert.ErrorIs(t, err, pxpool.ErrResourceNotFound)
 }
 
 func TestClusterListCachesWithinTTL(t *testing.T) {
@@ -311,6 +349,19 @@ func TestClusterGetNodeHAGroups(t *testing.T) {
 	assert.Equal(t, pxpool.ErrHAGroupNotFound, err)
 }
 
+func TestClusterGetNodeHAGroupsIsCaseInsensitive(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("SW-HCA-01", "pve2"),
+		fakeapi.WithHAGroup("group-a", "SW-HCA-01"),
+		fakeapi.WithHAGroup("group-b", "pve2:1,SW-HCA-01:2"))
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	groups, err := c.GetNodeHAGroups(t.Context(), "sw-hca-01")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"group-a", "group-b"}, groups)
+}
+
 // TestClusterGetNodeHAGroupsFallsBackToRulesWhenMigrated covers the case
 // where GET /cluster/ha/groups rejects with the 500 Proxmox returns once a
 // cluster's HA groups have been migrated to HA rules: GetNodeHAGroups must
@@ -333,6 +384,51 @@ func TestClusterGetNodeHAGroupsFallsBackToRulesWhenMigrated(t *testing.T) {
 
 	_, err = c.GetNodeHAGroups(t.Context(), "pve3")
 	assert.Equal(t, pxpool.ErrHAGroupNotFound, err)
+}
+
+func TestClusterGetNodeHAGroupsRulesFallbackIsCaseInsensitive(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("SW-HCA-01", "pve2"),
+		fakeapi.WithHAGroupsMigrated(),
+		fakeapi.WithHARule("rule-a", ha.RuleTypeNodeAffinity, []string{"vm:100"},
+			fakeapi.WithHARuleNodes("SW-HCA-01")),
+		fakeapi.WithHARule("rule-b", ha.RuleTypeNodeAffinity, []string{"vm:200"},
+			fakeapi.WithHARuleNodes("pve2:1,SW-HCA-01:2")),
+		fakeapi.WithHARule("rule-c", ha.RuleTypeNodeAffinity, []string{"vm:300"},
+			fakeapi.WithHARuleNodes("pve2:1")),
+	)
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	groups, err := c.GetNodeHAGroups(t.Context(), "sw-hca-01")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"rule-a", "rule-b"}, groups)
+
+	groups, err = c.GetNodeHAGroups(t.Context(), "PVE2")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"rule-b", "rule-c"}, groups)
+}
+
+// TestClusterGetNodeHAGroupsResolvesLikeGet pins GetNodeHAGroups to Get's
+// node-name rules when the cluster has nodes differing only in case.
+func TestClusterGetNodeHAGroupsResolvesLikeGet(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("node1", "NODE1"),
+		fakeapi.WithHAGroup("group-lower", "node1"),
+		fakeapi.WithHAGroup("group-upper", "NODE1:1"))
+
+	pool := newFakePool(t, cl)
+	c := pool.Cluster("cluster-1")
+
+	groups, err := c.GetNodeHAGroups(t.Context(), "node1")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"group-lower"}, groups)
+
+	groups, err = c.GetNodeHAGroups(t.Context(), "NODE1")
+	assert.Nil(t, err)
+	assert.Equal(t, []string{"group-upper"}, groups)
+
+	_, err = c.GetNodeHAGroups(t.Context(), "Node1")
+	assert.ErrorIs(t, err, pxpool.ErrAmbiguousNode)
 }
 
 // Cluster.Check's success path (px.Version + a resources list against a

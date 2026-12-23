@@ -40,6 +40,11 @@ var (
 	// matches id — any ResourceKind, not just a VM/LXC instance (see
 	// ErrInstanceNotFound for that narrower, guest-specific case).
 	ErrResourceNotFound = errors.New("resource not found")
+	// ErrAmbiguousNode is returned (wrapped) by Cluster.Get(ResourceKindNode,
+	// name) and Cluster.GetNodeHAGroups when name has no exact match but
+	// matches more than one cluster node case-insensitively (e.g. "Node1"
+	// against nodes "node1" and "NODE1").
+	ErrAmbiguousNode = errors.New("ambiguous node name")
 	// ErrZoneNotFound is returned when a zone is not found in the Proxmox
 	// cluster. Currently unused by any exported method; carried forward
 	// for compatibility with prior copies of this package.

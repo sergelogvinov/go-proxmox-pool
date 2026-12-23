@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	proxmoxrest "github.com/sergelogvinov/go-proxmox-rest"
 	pxcluster "github.com/sergelogvinov/go-proxmox-rest/cluster"
@@ -123,11 +124,15 @@ func (c *Cluster) List(ctx context.Context, kind ResourceKind, opts ...ListOptio
 }
 
 // Get returns the single resource identified by id within kind: id is the
-// VMID for ResourceKindVM/ResourceKindLXC, or the storage ID for
-// ResourceKindStorage — whichever scalar identifier that kind's entries are
-// addressed by. ResourceKindNode has none Get understands; calling Get with
-// it (or passing a VMID that doesn't parse as an integer) is a documented
-// no-op returning ErrResourceNotFound.
+// VMID for ResourceKindVM/ResourceKindLXC, the storage ID for
+// ResourceKindStorage, or the node name for ResourceKindNode. A VMID that
+// doesn't parse as an integer returns ErrResourceNotFound.
+//
+// Node names are matched case-insensitively (they are DNS hostnames,
+// RFC 4343), while Proxmox's /nodes/<node> API paths are case-sensitive:
+// use the returned Resource.Node, which carries the node's own spelling,
+// to build such paths. An exact-case match always wins; if there is none
+// and several nodes match case-insensitively, Get returns ErrAmbiguousNode.
 func (c *Cluster) Get(ctx context.Context, kind ResourceKind, id string) (*pxcluster.Resource, error) {
 	var opts []ListOption
 
@@ -141,6 +146,8 @@ func (c *Cluster) Get(ctx context.Context, kind ResourceKind, id string) (*pxclu
 		opts = []ListOption{WithVMID(vmid), SkipTemplates()}
 	case ResourceKindStorage:
 		opts = []ListOption{WithStorageID(id)}
+	case ResourceKindNode:
+		return c.getNode(ctx, id)
 	default:
 		return nil, ErrResourceNotFound
 	}
@@ -155,6 +162,84 @@ func (c *Cluster) Get(ctx context.Context, kind ResourceKind, id string) (*pxclu
 	}
 
 	return &resources[0], nil
+}
+
+// getNode resolves name to the cluster node it names, by resolveNodeName's
+// rules.
+func (c *Cluster) getNode(ctx context.Context, name string) (*pxcluster.Resource, error) {
+	nodes, err := c.List(ctx, ResourceKindNode)
+	if err != nil {
+		return nil, err
+	}
+
+	resolved, err := resolveNodeName(name, nodeNamesOf(nodes))
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range nodes {
+		if nodes[i].Node == resolved {
+			return &nodes[i], nil
+		}
+	}
+
+	return nil, ErrResourceNotFound
+}
+
+// nodeNames returns the names of the cluster's nodes, from the (cached)
+// ResourceKindNode listing.
+func (c *Cluster) nodeNames(ctx context.Context) ([]string, error) {
+	nodes, err := c.List(ctx, ResourceKindNode)
+	if err != nil {
+		return nil, err
+	}
+
+	return nodeNamesOf(nodes), nil
+}
+
+// nodeNamesOf returns each node resource's Node name, in order.
+func nodeNamesOf(nodes []pxcluster.Resource) []string {
+	names := make([]string, len(nodes))
+	for i := range nodes {
+		names[i] = nodes[i].Node
+	}
+
+	return names
+}
+
+// resolveNodeName returns the entry of nodes that name refers to. Node
+// names are DNS hostnames and so case-insensitive (RFC 4343), but PVE
+// allows names that differ only in case: an exact-case match always wins;
+// failing that, a single case-insensitive match is returned, and several
+// are ErrAmbiguousNode rather than a guess. No match is ErrResourceNotFound.
+//
+// This is the one place the package decides which node a name means:
+// Cluster.Get and Cluster.GetNodeHAGroups both go through it.
+func resolveNodeName(name string, nodes []string) (string, error) {
+	if name == "" {
+		return "", ErrResourceNotFound
+	}
+
+	var matches []string
+
+	for _, n := range nodes {
+		if n == name {
+			return n, nil
+		}
+
+		if strings.EqualFold(n, name) {
+			matches = append(matches, n)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		return "", ErrResourceNotFound
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("%w: %q matches %d nodes", ErrAmbiguousNode, name, len(matches))
+	}
 }
 
 // client resolves the handle's underlying REST client, surfacing

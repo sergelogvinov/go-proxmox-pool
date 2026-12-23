@@ -62,9 +62,50 @@ func TestIsHAGroupsMigrated(t *testing.T) {
 }
 
 func TestNodeInNodesList(t *testing.T) {
-	assert.True(t, nodeInNodesList("pve1", "pve1"))
-	assert.True(t, nodeInNodesList("pve1", "pve1:2,pve2:1"))
-	assert.True(t, nodeInNodesList("pve2", "pve1:2,pve2:1"))
-	assert.False(t, nodeInNodesList("pve3", "pve1:2,pve2:1"))
-	assert.False(t, nodeInNodesList("pve1", ""))
+	cluster := []string{"pve1", "pve2", "pve3"}
+
+	assert.True(t, nodeInNodesList("pve1", "pve1", cluster))
+	assert.True(t, nodeInNodesList("pve1", "pve1:2,pve2:1", cluster))
+	assert.True(t, nodeInNodesList("pve2", "pve1:2,pve2:1", cluster))
+	assert.False(t, nodeInNodesList("pve3", "pve1:2,pve2:1", cluster))
+	assert.False(t, nodeInNodesList("pve1", "", cluster))
+
+	// Listed names resolve like Cluster.Get: case-insensitive.
+	cluster = []string{"SW-HCA-01", "pve1"}
+	assert.True(t, nodeInNodesList("SW-HCA-01", "sw-hca-01", cluster))
+	assert.True(t, nodeInNodesList("SW-HCA-01", "pve1:2,sw-hca-01:1", cluster))
+
+	// With nodes differing only in case, a listed name means its exact
+	// match, and an ambiguous one means neither.
+	cluster = []string{"node1", "NODE1"}
+	assert.True(t, nodeInNodesList("node1", "node1", cluster))
+	assert.False(t, nodeInNodesList("NODE1", "node1", cluster))
+	assert.False(t, nodeInNodesList("node1", "Node1:1", cluster))
+	assert.False(t, nodeInNodesList("NODE1", "Node1:1", cluster))
+}
+
+func TestResolveNodeName(t *testing.T) {
+	nodes := []string{"SW-HCA-01", "pve2", "node1", "NODE1"}
+
+	for name, want := range map[string]string{
+		"SW-HCA-01": "SW-HCA-01",
+		"sw-hca-01": "SW-HCA-01",
+		"Sw-Hca-01": "SW-HCA-01",
+		"PVE2":      "pve2",
+		"node1":     "node1",
+		"NODE1":     "NODE1",
+	} {
+		got, err := resolveNodeName(name, nodes)
+		assert.Nil(t, err, name)
+		assert.Equal(t, want, got, name)
+	}
+
+	_, err := resolveNodeName("Node1", nodes)
+	assert.ErrorIs(t, err, ErrAmbiguousNode)
+
+	_, err = resolveNodeName("pve9", nodes)
+	assert.ErrorIs(t, err, ErrResourceNotFound)
+
+	_, err = resolveNodeName("", nodes)
+	assert.ErrorIs(t, err, ErrResourceNotFound)
 }
