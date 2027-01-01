@@ -3,7 +3,7 @@ module github.com/sergelogvinov/go-proxmox-pool
 go 1.27.4
 
 require (
-	github.com/sergelogvinov/go-proxmox-rest v0.2.1
+	github.com/sergelogvinov/go-proxmox-rest v0.3.0
 	github.com/stretchr/testify v1.12.1
 )
 
